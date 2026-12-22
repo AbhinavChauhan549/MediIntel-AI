@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
 import "./HealthProgress.css";
+import ReactMarkdown from "react-markdown";
 
 function HealthProgress() {
     const navigate = useNavigate();
@@ -438,39 +439,39 @@ function HealthProgress() {
                                 item.trend_interpretation?.category ===
                                 "insufficient_data"
                         ) && (
-                            <div className="health-alert health-warning">
-                                Some clinical trends cannot be interpreted
-                                because reference-range information is
-                                missing or unavailable. Numerical changes
-                                alone do not establish improvement or
-                                deterioration.
-                            </div>
-                        )}
+                                <div className="health-alert health-warning">
+                                    Some clinical trends cannot be interpreted
+                                    because reference-range information is
+                                    missing or unavailable. Numerical changes
+                                    alone do not establish improvement or
+                                    deterioration.
+                                </div>
+                            )}
 
                         {/* Unmatched and ambiguous tests */}
                         {(comparison?.unmatched_tests?.length > 0 ||
-                          comparison?.ambiguous_tests?.length > 0) && (
+                            comparison?.ambiguous_tests?.length > 0) && (
 
-                            <section className="health-panel">
+                                <section className="health-panel">
 
-                                <h2>Tests Requiring Review</h2>
+                                    <h2>Tests Requiring Review</h2>
 
-                                {comparison.unmatched_tests?.length > 0 && (
-                                    <p>
-                                        <strong>Unmatched tests:</strong>{" "}
-                                        {comparison.unmatched_tests.join(", ")}
-                                    </p>
-                                )}
+                                    {comparison.unmatched_tests?.length > 0 && (
+                                        <p>
+                                            <strong>Unmatched tests:</strong>{" "}
+                                            {comparison.unmatched_tests.join(", ")}
+                                        </p>
+                                    )}
 
-                                {comparison.ambiguous_tests?.length > 0 && (
-                                    <p>
-                                        <strong>Ambiguous tests:</strong>{" "}
-                                        {comparison.ambiguous_tests.join(", ")}
-                                    </p>
-                                )}
+                                    {comparison.ambiguous_tests?.length > 0 && (
+                                        <p>
+                                            <strong>Ambiguous tests:</strong>{" "}
+                                            {comparison.ambiguous_tests.join(", ")}
+                                        </p>
+                                    )}
 
-                            </section>
-                        )}
+                                </section>
+                            )}
 
                         {/* AI Summary */}
                         <section className="health-ai-panel">
@@ -482,7 +483,9 @@ function HealthProgress() {
 
                             {progress.ai_summary ? (
                                 <div className="health-ai-content">
-                                    {progress.ai_summary}
+                                    <ReactMarkdown>
+                                        {progress.ai_summary || "No AI summary available."}
+                                    </ReactMarkdown>
                                 </div>
                             ) : (
                                 <p>

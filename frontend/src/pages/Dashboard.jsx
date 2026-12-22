@@ -1,3 +1,4 @@
+
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import API from "../services/api";
@@ -227,6 +228,11 @@ function Dashboard() {
 
                     <button onClick={() => navigate("/research")}>
                         Clinical Research
+                    </button>
+
+                    {/* Health Progress navigation */}
+                    <button onClick={() => navigate("/health-progress")}>
+                        Health Progress
                     </button>
 
                     <button onClick={handleLogout}>
