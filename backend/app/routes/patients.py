@@ -213,3 +213,42 @@ def update_patient(
         )
 
     return patient
+
+
+# COMPARE PATIENT'S CLINICAL REPORTS
+@router.get("/{patient_id}/clinical-progress")
+def get_clinical_progress(
+    patient_id: int,
+    condition: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    # Verify patient ownership.
+    patient = db.scalar(
+        select(Patient).where(
+            Patient.id == patient_id,
+            Patient.owner_id == current_user.id
+        )
+    )
+
+    if patient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient not found."
+        )
+
+    if not condition.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Condition name cannot be empty."
+        )
+
+    # Run clinical report comparison.
+    result = compare_clinical_reports(
+        db=db,
+        patient_id=patient_id,
+        owner_id=current_user.id,
+        condition_name=condition
+    )
+
+    return result
