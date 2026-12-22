@@ -11,6 +11,7 @@ from app.routes.auth import router as auth_router
 from app.routes.chat import router as chat_router
 from app.routes.conversations import router as conversations_router
 from app.routes.research import router as research_router
+from app.routes.patients import router as patient_router
 
 app = FastAPI(
     title=settings.APP_NAME,
