@@ -75,6 +75,13 @@ class Document(Base):
         index=True
     )
 
+    # Clinical extraction tracking
+    clinical_extraction_status: Mapped[str] = mapped_column(
+        String(20),
+        default="pending",
+        nullable=False
+    )
+
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime,
         server_default=func.now(),
