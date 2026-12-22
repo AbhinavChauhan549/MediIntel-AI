@@ -14,7 +14,7 @@ from app.schemas.patient import (
     PatientUpdate,
     PatientResponse
 )
-
+from app.services.clinical_comparison import compare_clinical_reports
 
 router = APIRouter(
     prefix="/api/patients",
