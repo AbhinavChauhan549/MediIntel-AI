@@ -1,11 +1,13 @@
 
 import re
+from datetime import date
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.document import Document
 from app.models.clinical_observation import ClinicalObservation
+from app.models.patient import Patient
 
 
 def normalize_test_name(test_name: str) -> str:
@@ -19,9 +21,7 @@ def normalize_unit(unit: str | None) -> str:
 
 
 def compare_values(previous_value: float, latest_value: float) -> dict:
-    """
-    Calculate numerical changes without assigning clinical meaning.
-    """
+    """Calculate numerical changes without assigning clinical meaning."""
 
     difference = latest_value - previous_value
 
@@ -77,7 +77,6 @@ def classify_clinical_value(
 
     reference_range = reference_range.strip()
 
-    # Range format: 12 - 16
     range_match = re.fullmatch(
         r"\s*(-?\d+(?:\.\d+)?)\s*[-–]\s*(-?\d+(?:\.\d+)?)\s*",
         reference_range
@@ -99,7 +98,6 @@ def classify_clinical_value(
 
         return "within_range"
 
-    # One-sided formats: < 200, <= 200, > 60, >= 60
     limit_match = re.fullmatch(
         r"\s*(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)\s*",
         reference_range
@@ -148,8 +146,8 @@ def interpret_status_change(
     """
     Identify changes in reference-range classification.
 
-    This function does not determine whether a change
-    is clinically beneficial or harmful.
+    Does not determine whether a change is clinically
+    beneficial or harmful.
     """
 
     if "unknown" in (previous_status, latest_status):
@@ -173,6 +171,124 @@ def interpret_status_change(
     return "changed_abnormal_status"
 
 
+def interpret_clinical_trend(
+    previous_status: str,
+    latest_status: str,
+    status_change: str,
+    previous_reference_range: str | None,
+    latest_reference_range: str | None,
+) -> dict:
+    """
+    Provide conservative trend interpretation using
+    report-specific reference ranges.
+
+    This function does not diagnose or recommend treatment.
+    """
+
+    if status_change == "insufficient_reference_data":
+        return {
+            "category": "insufficient_data",
+            "explanation": (
+                "Reference-range information is unavailable or "
+                "could not be interpreted. A clinical trend cannot "
+                "be established."
+            ),
+        }
+
+    # Check whether laboratory reference ranges changed.
+    ranges_differ = (
+        (previous_reference_range or "").strip()
+        != (latest_reference_range or "").strip()
+    )
+
+    if ranges_differ and status_change in (
+        "moved_into_reference_range",
+        "moved_out_of_reference_range",
+    ):
+        return {
+            "category": "needs_clinical_context",
+            "explanation": (
+                "The reference ranges differ between reports. "
+                "The apparent change in clinical status may be "
+                "related to different laboratory reference criteria."
+            ),
+        }
+
+    if status_change == "moved_into_reference_range":
+        return {
+            "category": "potentially_favorable",
+            "explanation": (
+                "The value moved from outside the reference range "
+                "to within the reference range. This may represent "
+                "a favorable change, but clinical interpretation "
+                "requires professional review."
+            ),
+        }
+
+    if status_change == "moved_out_of_reference_range":
+        return {
+            "category": "potentially_unfavorable",
+            "explanation": (
+                "The value moved from within the reference range "
+                "to outside the reference range. Clinical follow-up "
+                "may be appropriate."
+            ),
+        }
+
+    if status_change == "unchanged_status":
+
+        if previous_status == "within_range":
+            return {
+                "category": "within_reference_range",
+                "explanation": (
+                    "The value was within the laboratory reference "
+                    "range in both reports. This does not establish "
+                    "that the numerical change is clinically insignificant."
+                ),
+            }
+
+        return {
+            "category": "persistent_abnormality",
+            "explanation": (
+                "The value remained outside the laboratory reference "
+                "range in both reports. Its significance depends on "
+                "the patient's clinical context."
+            ),
+        }
+
+    return {
+        "category": "needs_clinical_context",
+        "explanation": (
+            "The clinical status changed, but the available "
+            "reference-range information is insufficient to "
+            "determine whether the change is favorable or unfavorable."
+        ),
+    }
+
+
+def calculate_age(
+    date_of_birth: date | None,
+    reference_date: date
+) -> int | None:
+    """Calculate age on a specific report date."""
+
+    if date_of_birth is None:
+        return None
+
+    age = reference_date.year - date_of_birth.year
+
+    if (
+        reference_date.month,
+        reference_date.day
+    ) < (
+        date_of_birth.month,
+        date_of_birth.day
+    ):
+        age -= 1
+
+    return age
+
+
 def compare_clinical_reports(
     db: Session,
     patient_id: int,
@@ -190,9 +306,27 @@ def compare_clinical_reports(
         - Percentage change
         - Reference-range classification
         - Clinical status-change classification
+        - Conservative trend interpretation
+        - Patient demographic context
+        - Age at both report dates
     """
 
-    # Step 1: Retrieve the two latest eligible reports.
+    # Step 1: Retrieve the patient using ownership validation.
+
+    patient = db.scalar(
+        select(Patient).where(
+            Patient.id == patient_id,
+            Patient.owner_id == owner_id
+        )
+    )
+
+    if patient is None:
+        return {
+            "message": "Patient not found.",
+            "comparisons": []
+        }
+
+    # Step 2: Retrieve the two latest eligible reports.
 
     documents = db.scalars(
         select(Document)
@@ -220,7 +354,7 @@ def compare_clinical_reports(
     latest_document = documents[0]
     previous_document = documents[1]
 
-    # Step 2: Retrieve approved observations from both reports.
+    # Step 3: Retrieve approved observations.
 
     previous_observations = db.scalars(
         select(ClinicalObservation)
@@ -238,7 +372,7 @@ def compare_clinical_reports(
         )
     ).all()
 
-    # Step 3: Group observations by normalized test name.
+    # Step 4: Group observations by normalized test name.
 
     previous_grouped = {}
 
@@ -258,7 +392,7 @@ def compare_clinical_reports(
     unmatched_tests = []
     ambiguous_tests = []
 
-    # Step 4: Match observations between reports.
+    # Step 5: Match observations between reports.
 
     for test_key, previous_items in previous_grouped.items():
 
@@ -273,8 +407,6 @@ def compare_clinical_reports(
 
             continue
 
-        # Avoid guessing when duplicate test entries exist.
-
         if len(previous_items) != 1 or len(latest_items) != 1:
 
             ambiguous_tests.append({
@@ -287,7 +419,7 @@ def compare_clinical_reports(
         previous = previous_items[0]
         latest = latest_items[0]
 
-        # Step 5: Check unit compatibility.
+        # Step 6: Check unit compatibility.
 
         if normalize_unit(previous.unit) != normalize_unit(latest.unit):
 
@@ -300,7 +432,7 @@ def compare_clinical_reports(
 
             continue
 
-        # Step 6: Require numeric values.
+        # Step 7: Require numeric values.
 
         if (
             previous.numeric_value is None
@@ -317,15 +449,14 @@ def compare_clinical_reports(
 
             continue
 
-        # Step 7: Calculate numerical changes.
+        # Step 8: Calculate numerical changes.
 
         value_comparison = compare_values(
             previous.numeric_value,
             latest.numeric_value,
         )
 
-        # Step 8: Classify both values using their
-        # respective laboratory reference ranges.
+        # Step 9: Classify both values using report ranges.
 
         previous_status = classify_clinical_value(
             previous.numeric_value,
@@ -337,14 +468,24 @@ def compare_clinical_reports(
             latest.reference_range
         )
 
-        # Step 9: Interpret the change in reference status.
+        # Step 10: Interpret status changes.
 
         status_change = interpret_status_change(
             previous_status,
             latest_status
         )
 
-        # Step 10: Build comparison result.
+        # Step 11: Interpret the clinical trend conservatively.
+
+        trend_interpretation = interpret_clinical_trend(
+            previous_status=previous_status,
+            latest_status=latest_status,
+            status_change=status_change,
+            previous_reference_range=previous.reference_range,
+            latest_reference_range=latest.reference_range,
+        )
+
+        # Step 12: Build comparison result.
 
         comparisons.append({
             "test_name": latest.test_name,
@@ -360,9 +501,11 @@ def compare_clinical_reports(
             "latest_clinical_status": latest_status,
 
             "clinical_status_change": status_change,
+
+            "trend_interpretation": trend_interpretation,
         })
 
-    # Step 11: Identify tests newly present in the latest report.
+    # Step 13: Identify tests newly present in latest report.
 
     for test_key, latest_items in latest_grouped.items():
 
@@ -373,11 +516,26 @@ def compare_clinical_reports(
                 "available_in": "latest_report",
             })
 
-    # Step 12: Return complete comparison response.
+    # Step 14: Return complete comparison response.
 
     return {
         "patient_id": patient_id,
         "condition_name": condition_name,
+
+        "patient_context": {
+            "patient_id": patient.id,
+            "sex": patient.sex,
+
+            "age_at_previous_report": calculate_age(
+                patient.date_of_birth,
+                previous_document.report_date
+            ),
+
+            "age_at_latest_report": calculate_age(
+                patient.date_of_birth,
+                latest_document.report_date
+            ),
+        },
 
         "previous_report": {
             "document_id": previous_document.id,

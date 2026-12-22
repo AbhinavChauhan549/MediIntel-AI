@@ -1,7 +1,13 @@
+
+import json
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+
+from langchain_core.messages import SystemMessage, HumanMessage
 
 from app.database.connection import get_db
 from app.dependencies.auth import get_current_user
@@ -14,12 +20,41 @@ from app.schemas.patient import (
     PatientUpdate,
     PatientResponse
 )
+
 from app.services.clinical_comparison import compare_clinical_reports
+from app.core.llm import llm, LLMProvidersUnavailable
+
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(
     prefix="/api/patients",
     tags=["Patients"]
 )
+
+
+def extract_llm_text(content):
+    """
+    Extract text from different LangChain provider response formats.
+    Supports both string and list-based content.
+    """
+
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        text_parts = []
+
+        for block in content:
+            if isinstance(block, str):
+                text_parts.append(block)
+
+            elif isinstance(block, dict) and block.get("text"):
+                text_parts.append(block["text"])
+
+        return "\n".join(text_parts)
+
+    return str(content)
 
 
 # CREATE PATIENT
@@ -223,7 +258,7 @@ def get_clinical_progress(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # Verify patient ownership.
+
     patient = db.scalar(
         select(Patient).where(
             Patient.id == patient_id,
@@ -243,12 +278,168 @@ def get_clinical_progress(
             detail="Condition name cannot be empty."
         )
 
-    # Run clinical report comparison.
     result = compare_clinical_reports(
         db=db,
         patient_id=patient_id,
         owner_id=current_user.id,
-        condition_name=condition
+        condition_name=condition.strip()
     )
 
     return result
+
+
+# AI-GENERATED CLINICAL PROGRESS SUMMARY
+@router.get("/{patient_id}/clinical-progress/summary")
+def get_clinical_progress_summary(
+    patient_id: int,
+    condition: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+
+    # 1. Verify patient ownership.
+    patient = db.scalar(
+        select(Patient).where(
+            Patient.id == patient_id,
+            Patient.owner_id == current_user.id
+        )
+    )
+
+    if patient is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Patient not found."
+        )
+
+    if not condition.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Condition name cannot be empty."
+        )
+
+    # 2. Get the structured clinical comparison.
+    comparison = compare_clinical_reports(
+        db=db,
+        patient_id=patient_id,
+        owner_id=current_user.id,
+        condition_name=condition.strip()
+    )
+
+    # 3. Check whether there is enough comparison data.
+    comparisons = comparison.get("comparisons", [])
+
+    if not comparisons:
+        return {
+            "patient_id": patient_id,
+            "condition": condition,
+            "comparison": comparison,
+            "ai_summary": None,
+            "message": (
+                "There is insufficient approved clinical data "
+                "to generate a progress summary."
+            )
+        }
+
+    # 4. Prepare structured data for the LLM.
+    comparison_json = json.dumps(
+        comparison,
+        indent=2,
+        default=str
+    )
+
+    system_prompt = """
+You are MediIntel AI, a healthcare document interpretation assistant.
+
+Your task is to explain structured clinical report comparisons
+in simple, patient-friendly language.
+
+STRICT RULES:
+
+1. Use only the information provided in the structured comparison.
+2. Never invent laboratory values, reference ranges, symptoms,
+   diagnoses, or medical history.
+3. Do not independently diagnose any disease.
+4. Do not prescribe medicines or recommend medication changes.
+5. Do not interpret a numerical increase or decrease as automatically
+   good or bad.
+6. Respect the supplied trend_interpretation and clinical_status_change.
+7. If reference ranges are missing, explicitly explain that the
+   clinical significance cannot be reliably determined.
+8. If units are incompatible or tests are ambiguous, do not interpret
+   those comparisons.
+9. Distinguish potentially favorable or unfavorable trends from
+   confirmed clinical improvement or deterioration.
+10. Suggest discussing concerning or unclear findings with a qualified
+    healthcare professional.
+11. Never claim that the patient has recovered or deteriorated based
+    only on these laboratory comparisons.
+
+Return the response with these sections:
+
+## Overall Summary
+A short explanation of the available comparison.
+
+## Potentially Favorable Changes
+Mention only changes explicitly categorized as potentially_favorable.
+
+## Potentially Unfavorable Changes
+Mention only changes explicitly categorized as potentially_unfavorable.
+
+## Findings Requiring Attention
+Mention persistent abnormalities, insufficient reference data,
+ambiguous tests, unmatched tests, or other findings requiring context.
+
+## Suggested Next Steps
+Provide safe educational suggestions, such as reviewing results
+with a healthcare professional and obtaining missing information.
+
+If a section has no supported findings, explicitly say so.
+Keep the explanation clear, neutral, and understandable.
+"""
+
+    human_prompt = f"""
+Explain the following clinical report comparison.
+
+Use the supplied structured data only.
+
+CLINICAL COMPARISON DATA:
+
+{comparison_json}
+"""
+
+    # 5. Generate the AI summary using shared Groq/Gemini fallback.
+    try:
+        response = llm.invoke([
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=human_prompt)
+        ])
+
+        ai_summary = extract_llm_text(response.content)
+
+    except LLMProvidersUnavailable:
+        logger.exception(
+            "Both LLM providers are unavailable during clinical summary generation."
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="AI summary service is temporarily unavailable."
+        )
+
+    except Exception:
+        logger.exception(
+            "Clinical progress summary generation failed."
+        )
+
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to generate clinical progress summary."
+        )
+
+    # 6. Return both calculated comparison and AI explanation.
+    return {
+        "patient_id": patient_id,
+        "condition": condition.strip(),
+        "comparison": comparison,
+        "ai_summary": ai_summary
+    }
