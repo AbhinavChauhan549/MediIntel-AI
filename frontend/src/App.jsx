@@ -12,6 +12,7 @@ import ReviewPage from "./pages/ReviewPage";
 import ChatPage from "./pages/ChatPage";
 import ResearchPage from "./pages/ResearchPage";
 import Register from "./pages/Register";
+import HealthProgress from "./pages/HealthProgress";
 
 function ProtectedRoute({ children }) {
     const token = localStorage.getItem("access_token");
@@ -41,7 +42,14 @@ function App() {
                         </ProtectedRoute>
                     }
                 />
-
+                <Route
+                    path="/health-progress"
+                    element={
+                        <ProtectedRoute>
+                            <HealthProgress />
+                        </ProtectedRoute>
+                    }
+                />
                 <Route
                     path="/review/:documentId"
                     element={
