@@ -1,17 +1,19 @@
-
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
+
 from sqlalchemy import text
-from sqlalchemy.orm import Session 
-from app.routes.documents import router as document_router
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.database.connection import get_db
+
 from app.routes.auth import router as auth_router
+from app.routes.documents import router as document_router
+from app.routes.patients import router as patient_router
 from app.routes.chat import router as chat_router
 from app.routes.conversations import router as conversations_router
 from app.routes.research import router as research_router
-from app.routes.patients import router as patient_router
+
 
 app = FastAPI(
     title=settings.APP_NAME,
@@ -24,6 +26,7 @@ origins = [
     "http://localhost:5173"
 ]
 
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -33,13 +36,14 @@ app.add_middleware(
 )
 
 
-# Register authentication routes
+# Register application routes
 app.include_router(auth_router)
 app.include_router(document_router)
+app.include_router(patient_router)
 app.include_router(chat_router)
 app.include_router(conversations_router)
 app.include_router(research_router)
-app.include_router(patient_router)
+
 
 @app.get("/")
 def home():
@@ -60,7 +64,9 @@ def health_check():
 
 
 @app.get("/db-health")
-def database_health(db: Session = Depends(get_db)):
+def database_health(
+    db: Session = Depends(get_db)
+):
 
     db.execute(text("SELECT 1"))
 
