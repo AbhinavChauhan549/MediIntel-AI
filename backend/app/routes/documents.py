@@ -516,59 +516,93 @@ def get_document_sections(
 
 
 
+
 @router.post("/{document_id}/extract-clinical-data")
 def extract_clinical_data(
     document_id: int,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    # Step 1: Lock the document row to prevent concurrent extraction.
     document = db.scalar(
-        select(Document).where(
+        select(Document)
+        .where(
             Document.id == document_id,
             Document.owner_id == current_user.id,
         )
+        .with_for_update()
     )
-    if document is None:
-        raise HTTPException(status_code=404, detail="Document not found.")
 
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found.",
+        )
+
+    # Step 2: Check extraction status.
+    if document.clinical_extraction_status == "completed":
+        raise HTTPException(
+            status_code=409,
+            detail="Clinical extraction has already been completed.",
+        )
+
+    if document.clinical_extraction_status == "processing":
+        raise HTTPException(
+            status_code=409,
+            detail="Clinical extraction is already in progress.",
+        )
+
+    # Step 3: Retrieve document pages.
     pages = db.scalars(
         select(DocumentPage)
         .where(DocumentPage.document_id == document_id)
         .order_by(DocumentPage.page_number)
     ).all()
+
     if not pages:
         raise HTTPException(
             status_code=400,
             detail="Process the document before clinical extraction.",
         )
 
-    # Extraction is deliberately one-time per document. This prevents repeated
-    # requests from duplicating observations/mentions or overwriting reviewed data.
+    # Step 4: Protect previously extracted clinical data.
     existing_observation = db.scalar(
         select(ClinicalObservation.id)
         .where(ClinicalObservation.document_id == document_id)
         .limit(1)
     )
+
     existing_mention = db.scalar(
         select(ClinicalMention.id)
         .where(ClinicalMention.document_id == document_id)
         .limit(1)
     )
+
     if existing_observation is not None or existing_mention is not None:
+        # Handle records created before extraction tracking was introduced.
+        document.clinical_extraction_status = "completed"
+        db.commit()
+
         raise HTTPException(
             status_code=409,
             detail=(
-                "Clinical data has already been extracted for this document. "
+                "Clinical data already exists for this document. "
                 "Existing observations and review history were preserved."
             ),
         )
+
+    # Step 5: Mark extraction as processing.
+    document.clinical_extraction_status = "processing"
+    db.commit()
 
     observations = []
     mentions = []
 
     try:
+        # Step 6: Extract clinical data from every page.
         for page in pages:
             page_text = page.extracted_text or ""
+
             lab_results = extract_lab_observations(page_text)
             clinical_mentions = extract_mentions(page_text)
 
@@ -586,6 +620,7 @@ def extract_clinical_data(
                     confidence=item["confidence"],
                     review_status="pending",
                 )
+
                 db.add(observation)
                 observations.append(item)
 
@@ -600,13 +635,37 @@ def extract_clinical_data(
                     confidence=item["confidence"],
                     review_status="pending",
                 )
+
                 db.add(mention)
                 mentions.append(item)
+
+        # Step 7: Mark extraction as completed.
+        # This also happens when zero observations and mentions are found.
+        document.clinical_extraction_status = "completed"
 
         db.commit()
 
     except Exception:
         db.rollback()
+
+        # Mark extraction as failed so that it can be retried.
+        try:
+            failed_document = db.scalar(
+                select(Document)
+                .where(
+                    Document.id == document_id,
+                    Document.owner_id == current_user.id,
+                )
+                .with_for_update()
+            )
+
+            if failed_document is not None:
+                failed_document.clinical_extraction_status = "failed"
+                db.commit()
+
+        except Exception:
+            db.rollback()
+
         raise HTTPException(
             status_code=500,
             detail="Clinical extraction failed.",
@@ -615,11 +674,13 @@ def extract_clinical_data(
     return {
         "message": "Clinical extraction completed.",
         "document_id": document.id,
+        "clinical_extraction_status": "completed",
         "total_pages": len(pages),
         "observations_extracted": len(observations),
         "mentions_extracted": len(mentions),
         "review_status": "pending",
     }
+
 
 @router.get("/{document_id}/observations")
 def get_clinical_observations(
