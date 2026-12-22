@@ -1,12 +1,12 @@
 
-from datetime import datetime
-
-from sqlalchemy import Float
+from datetime import datetime, date
 
 from sqlalchemy import (
+    Float,
     String,
     Integer,
     DateTime,
+    Date,
     ForeignKey,
     func
 )
@@ -62,10 +62,40 @@ class Document(Base):
         index=True
     )
 
+    # Clinical report information
+    report_date: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        index=True
+    )
+
+    condition_name: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+        index=True
+    )
+
     uploaded_at: Mapped[datetime] = mapped_column(
         DateTime,
         server_default=func.now(),
         nullable=False
+    )
+
+    # Document classification
+    document_type: Mapped[str] = mapped_column(
+        String(50),
+        default="pending",
+        nullable=False
+    )
+
+    classification_confidence: Mapped[float | None] = mapped_column(
+        Float,
+        nullable=True
+    )
+
+    classification_method: Mapped[str | None] = mapped_column(
+        String(50),
+        nullable=True
     )
 
     # Relationships
@@ -76,23 +106,8 @@ class Document(Base):
     patient: Mapped["Patient | None"] = relationship(
         back_populates="documents"
     )
+
     pages: Mapped[list["DocumentPage"]] = relationship(
         back_populates="document",
         cascade="all, delete-orphan"
-)
-    document_type: Mapped[str] = mapped_column(
-        String(50),
-        default="pending",
-        nullable=False
-)
-
-    classification_confidence: Mapped[float | None] = mapped_column(
-        Float,
-        nullable=True
-)
-
-    classification_method: Mapped[str | None] = mapped_column(
-        String(50),
-        nullable=True
-)
-    
+    )
