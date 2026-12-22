@@ -1,63 +1,40 @@
 
+from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from fastapi.responses import FileResponse
-
 from fastapi import (
     APIRouter,
-    UploadFile,
+    Depends,
     File,
     Form,
-    Depends,
     HTTPException,
-    status
+    UploadFile,
+    status,
 )
-
-from datetime import datetime, timezone
-
-from app.models.review_history import ReviewHistory
-
-from app.schemas.review import (
-    ObservationReviewRequest,
-    MentionReviewRequest
-)
-
-from app.services.review_service import record_review
-
-from app.models.clinical_observation import ClinicalObservation
-from app.models.clinical_mention import ClinicalMention
-
-from app.services.clinical_extractor import extract_lab_observations
-from app.services.mention_extractor import extract_mentions
-
-from app.services.document_classifier import classify_document
-from app.services.layout_extractor import extract_sections
-
-from app.models.document_page import DocumentPage
-
-from app.schemas.document_page import DocumentPageResponse
-
-from app.services.document_processor import extract_document_pages
-
-
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.database.connection import get_db
 from app.dependencies.auth import get_current_user
-
-from app.models.user import User
+from app.models.clinical_mention import ClinicalMention
+from app.models.clinical_observation import ClinicalObservation
+from app.models.document import Document
+from app.models.document_page import DocumentPage
 from app.models.patient import Patient
-from app.models.document import Document
-
+from app.models.review_history import ReviewHistory
+from app.models.user import User
 from app.schemas.document import DocumentResponse
-
-from sqlalchemy import select
-from fastapi import HTTPException
-
-from app.models.document import Document
+from app.schemas.document_page import DocumentPageResponse
+from app.schemas.review import MentionReviewRequest, ObservationReviewRequest
+from app.services.clinical_extractor import extract_lab_observations
+from app.services.document_classifier import classify_document
 from app.services.document_indexer import index_document
+from app.services.document_processor import extract_document_pages
+from app.services.layout_extractor import extract_sections
+from app.services.mention_extractor import extract_mentions
+from app.services.review_service import record_review
 
 router = APIRouter(
     prefix="/api/documents",
@@ -104,126 +81,101 @@ def detect_file_type(content: bytes):
     return None, None
 
 
+
 @router.post(
     "/upload",
     response_model=DocumentResponse,
     status_code=status.HTTP_201_CREATED
 )
 async def upload_document(
-
     file: UploadFile = File(...),
-
     patient_id: int | None = Form(default=None),
-
+    report_date: date = Form(...),
+    condition_name: str = Form(...),
     current_user: User = Depends(get_current_user),
-
-    db: Session = Depends(get_db)
-
+    db: Session = Depends(get_db),
 ):
+    file_path: Path | None = None
 
-    # 1. Validate filename
-    if not file.filename:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is required"
-        )
-
-    original_filename = Path(
-        file.filename.replace("\\", "/")
-    ).name
-
-    extension = Path(original_filename).suffix.lower()
-
-    if extension not in ALLOWED_EXTENSIONS:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file extension"
-        )
-
-    # 2. Validate patient ownership if provided
-    if patient_id is not None:
-
-        patient = db.scalar(
-            select(Patient).where(
-                Patient.id == patient_id,
-                Patient.owner_id == current_user.id
-            )
-        )
-
-        if patient is None:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Patient not found"
-            )
-
-    # 3. Read file and check size
-    content = await file.read(MAX_FILE_SIZE + 1)
-
-    if not content:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Empty files are not allowed"
-        )
-
-    if len(content) > MAX_FILE_SIZE:
-
-        raise HTTPException(
-            status_code=413,
-            detail="File size cannot exceed 10 MB"
-        )
-
-    # 4. Detect actual file type
-    detected_extension, detected_mime = detect_file_type(
-        content
-    )
-
-    if detected_extension is None:
-
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or unsupported file content"
-        )
-
-    # 5. Verify extension matches actual content
-    valid_extensions = {
-        ".jpg": ".jpg",
-        ".jpeg": ".jpg",
-        ".pdf": ".pdf",
-        ".png": ".png",
-        ".webp": ".webp"
-    }
-
-    if valid_extensions[extension] != detected_extension:
-
-        raise HTTPException(
-            status_code=400,
-            detail="File extension does not match its content"
-        )
-
-    # 6. Create private storage directory
-    user_storage = STORAGE_DIR / str(current_user.id)
-
-    user_storage.mkdir(
-        parents=True,
-        exist_ok=True
-    )
-
-    # 7. Generate unique filename
-    unique_filename = f"{uuid4().hex}{detected_extension}"
-
-    file_path = user_storage / unique_filename
-
-    relative_path = str(
-        file_path.relative_to(BASE_DIR)
-    )
-
-    # 8. Save file and metadata
     try:
+        # Validate report metadata.
+        condition_name = condition_name.strip()
+        if not condition_name:
+            raise HTTPException(
+                status_code=400,
+                detail="Medical condition is required.",
+            )
+        if len(condition_name) > 150:
+            raise HTTPException(
+                status_code=400,
+                detail="Condition name cannot exceed 150 characters.",
+            )
+        if report_date > date.today():
+            raise HTTPException(
+                status_code=400,
+                detail="Report date cannot be in the future.",
+            )
 
+        # Validate filename and extension.
+        if not file.filename:
+            raise HTTPException(status_code=400, detail="Filename is required.")
+
+        original_filename = Path(file.filename.replace("\\", "/")).name
+        extension = Path(original_filename).suffix.lower()
+        if extension not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported file extension.",
+            )
+
+        # A supplied patient must belong to the authenticated user.
+        if patient_id is not None:
+            patient = db.scalar(
+                select(Patient).where(
+                    Patient.id == patient_id,
+                    Patient.owner_id == current_user.id,
+                )
+            )
+            if patient is None:
+                raise HTTPException(status_code=404, detail="Patient not found.")
+
+        # Read at most 10 MB + 1 byte to enforce the limit.
+        content = await file.read(MAX_FILE_SIZE + 1)
+        if not content:
+            raise HTTPException(status_code=400, detail="Empty files are not allowed.")
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="File size cannot exceed 10 MB.",
+            )
+
+        detected_extension, detected_mime = detect_file_type(content)
+        if detected_extension is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid or unsupported file content.",
+            )
+
+        valid_extensions = {
+            ".jpg": ".jpg",
+            ".jpeg": ".jpg",
+            ".pdf": ".pdf",
+            ".png": ".png",
+            ".webp": ".webp",
+        }
+        if valid_extensions[extension] != detected_extension:
+            raise HTTPException(
+                status_code=400,
+                detail="File extension does not match its content.",
+            )
+
+        # Store files in a private folder belonging to this user.
+        user_storage = STORAGE_DIR / str(current_user.id)
+        user_storage.mkdir(parents=True, exist_ok=True)
+
+        unique_filename = f"{uuid4().hex}{detected_extension}"
+        file_path = user_storage / unique_filename
+        relative_path = str(file_path.relative_to(BASE_DIR))
         file_path.write_bytes(content)
 
         new_document = Document(
@@ -233,33 +185,30 @@ async def upload_document(
             file_size=len(content),
             status="uploaded",
             owner_id=current_user.id,
-            patient_id=patient_id
+            patient_id=patient_id,
+            report_date=report_date,
+            condition_name=condition_name,
         )
-
         db.add(new_document)
-
         db.commit()
-
         db.refresh(new_document)
-
         return new_document
 
-    except Exception:
-
+    except HTTPException:
         db.rollback()
-
-        if file_path.exists():
+        if file_path is not None and file_path.exists():
             file_path.unlink()
-
+        raise
+    except Exception:
+        db.rollback()
+        if file_path is not None and file_path.exists():
+            file_path.unlink()
         raise HTTPException(
             status_code=500,
-            detail="Document upload failed"
+            detail="Document upload failed.",
         )
-
     finally:
-
         await file.close()
-
 
 @router.get(
     "/",
@@ -284,98 +233,85 @@ def get_my_documents(
 
 @router.post("/{document_id}/process")
 def process_document(
-
     document_id: int,
-
     current_user: User = Depends(get_current_user),
-
-    db: Session = Depends(get_db)
-
+    db: Session = Depends(get_db),
 ):
-
-    # Find document belonging to current user
     document = db.scalar(
         select(Document).where(
             Document.id == document_id,
-            Document.owner_id == current_user.id
+            Document.owner_id == current_user.id,
         )
     )
-
     if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
 
+    # Do not reprocess an existing document: replacing its page rows can
+    # invalidate observation/page links and destroy longitudinal auditability.
+    existing_pages = db.scalars(
+        select(DocumentPage)
+        .where(DocumentPage.document_id == document.id)
+        .order_by(DocumentPage.page_number)
+    ).all()
+    if existing_pages:
         raise HTTPException(
-            status_code=404,
-            detail="Document not found"
+            status_code=409,
+            detail=(
+                "This document has already been processed. Upload a new document "
+                "if you need to process a revised report; existing clinical history "
+                "will be preserved."
+            ),
         )
 
-    # Construct file path
-    base_dir = Path(__file__).resolve().parents[2]
-
-    file_path = base_dir / document.stored_path
-
+    file_path = BASE_DIR / document.stored_path
     if not file_path.is_file():
-
         raise HTTPException(
             status_code=404,
-            detail="Original document file not found"
+            detail="Original document file not found.",
         )
 
-    # Update processing status
     document.status = "processing"
-
     db.commit()
 
     try:
-
-        # Extract text page by page
         pages = extract_document_pages(file_path)
-
         if not pages:
-            raise ValueError("No pages found in document")
+            raise ValueError("No pages found in document.")
 
-        # Remove old extracted pages if reprocessing
-        db.query(DocumentPage).filter(
-            DocumentPage.document_id == document.id
-        ).delete(synchronize_session=False)
-
-        # Save extracted pages
         for page_data in pages:
-
-            new_page = DocumentPage(
-                document_id=document.id,
-                page_number=page_data["page_number"],
-                extracted_text=page_data["extracted_text"],
-                extraction_method=page_data["extraction_method"]
+            db.add(
+                DocumentPage(
+                    document_id=document.id,
+                    page_number=page_data["page_number"],
+                    extracted_text=page_data["extracted_text"],
+                    extraction_method=page_data["extraction_method"],
+                )
             )
 
-            db.add(new_page)
-
         document.status = "processed"
-
         db.commit()
-
         return {
-            "message": "Document processed successfully",
+            "message": "Document processed successfully.",
             "document_id": document.id,
             "total_pages": len(pages),
-            "status": document.status
+            "status": document.status,
         }
 
-    except Exception as e:
-
+    except Exception as exc:
         db.rollback()
-
-        document = db.get(Document, document_id)
-
-        if document is not None:
-            document.status = "failed"
+        failed_document = db.scalar(
+            select(Document).where(
+                Document.id == document_id,
+                Document.owner_id == current_user.id,
+            )
+        )
+        if failed_document is not None:
+            failed_document.status = "failed"
             db.commit()
-
         raise HTTPException(
             status_code=500,
-            detail=f"Document processing failed: {str(e)}"
+            detail=f"Document processing failed: {str(exc)}",
         )
-
 
 @router.get(
     "/{document_id}/pages",
@@ -582,151 +518,108 @@ def get_document_sections(
 
 @router.post("/{document_id}/extract-clinical-data")
 def extract_clinical_data(
-
     document_id: int,
-
     current_user: User = Depends(get_current_user),
-
-    db: Session = Depends(get_db)
-
+    db: Session = Depends(get_db),
 ):
-
-    # 1. Verify document ownership
     document = db.scalar(
         select(Document).where(
             Document.id == document_id,
-            Document.owner_id == current_user.id
+            Document.owner_id == current_user.id,
         )
     )
-
     if document is None:
+        raise HTTPException(status_code=404, detail="Document not found.")
 
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found"
-        )
-
-    # 2. Get extracted pages
     pages = db.scalars(
         select(DocumentPage)
         .where(DocumentPage.document_id == document_id)
         .order_by(DocumentPage.page_number)
     ).all()
-
     if not pages:
-
         raise HTTPException(
             status_code=400,
-            detail="Process the document before clinical extraction"
+            detail="Process the document before clinical extraction.",
+        )
+
+    # Extraction is deliberately one-time per document. This prevents repeated
+    # requests from duplicating observations/mentions or overwriting reviewed data.
+    existing_observation = db.scalar(
+        select(ClinicalObservation.id)
+        .where(ClinicalObservation.document_id == document_id)
+        .limit(1)
+    )
+    existing_mention = db.scalar(
+        select(ClinicalMention.id)
+        .where(ClinicalMention.document_id == document_id)
+        .limit(1)
+    )
+    if existing_observation is not None or existing_mention is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Clinical data has already been extracted for this document. "
+                "Existing observations and review history were preserved."
+            ),
         )
 
     observations = []
     mentions = []
 
     try:
-
-        # 3. Process each page independently
         for page in pages:
+            page_text = page.extracted_text or ""
+            lab_results = extract_lab_observations(page_text)
+            clinical_mentions = extract_mentions(page_text)
 
-            page_text = page.extracted_text
-
-            # Extract laboratory observations
-            lab_results = extract_lab_observations(
-                page_text
-            )
-
-            # Extract medication and diagnosis mentions
-            clinical_mentions = extract_mentions(
-                page_text
-            )
-
-            # Save observations
             for item in lab_results:
-
                 observation = ClinicalObservation(
-
                     document_id=document.id,
-
                     document_page_id=page.id,
-
                     test_name=item["test_name"],
-
                     value_text=item["value_text"],
-
                     numeric_value=item["numeric_value"],
-
                     unit=item["unit"],
-
                     reference_range=item["reference_range"],
-
                     source_text=item["source_text"],
-
                     extraction_method=item["extraction_method"],
-
                     confidence=item["confidence"],
-
-                    review_status="pending"
-
+                    review_status="pending",
                 )
-
                 db.add(observation)
-
                 observations.append(item)
 
-            # Save clinical mentions
             for item in clinical_mentions:
-
                 mention = ClinicalMention(
-
                     document_id=document.id,
-
                     document_page_id=page.id,
-
                     entity_type=item["entity_type"],
-
                     entity_text=item["entity_text"],
-
                     context=item["context"],
-
                     extraction_method=item["extraction_method"],
-
                     confidence=item["confidence"],
-
-                    review_status="pending"
-
+                    review_status="pending",
                 )
-
                 db.add(mention)
-
                 mentions.append(item)
 
         db.commit()
 
     except Exception:
-
         db.rollback()
-
         raise HTTPException(
             status_code=500,
-            detail="Clinical extraction failed"
+            detail="Clinical extraction failed.",
         )
 
     return {
-
-        "message": "Clinical extraction completed",
-
+        "message": "Clinical extraction completed.",
         "document_id": document.id,
-
         "total_pages": len(pages),
-
         "observations_extracted": len(observations),
-
         "mentions_extracted": len(mentions),
-
-        "review_status": "pending"
-
+        "review_status": "pending",
     }
-
 
 @router.get("/{document_id}/observations")
 def get_clinical_observations(
