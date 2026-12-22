@@ -1,0 +1,13 @@
+
+venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+.mypy_cache/
+.coverage
+
+# Uploaded medical documents
+storage/
+
+chroma_db/

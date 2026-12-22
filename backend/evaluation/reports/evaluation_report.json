@@ -1,0 +1,92 @@
+{
+    "evaluation_time": "2026-12-21T16:32:46.907492+00:00",
+    "total_test_cases": 6,
+    "metrics": {
+        "evidence_quality": {
+            "evaluated": 0,
+            "passed": 0,
+            "failed": 0,
+            "pass_rate": null
+        },
+        "grounding_quality": {
+            "evaluated": 0,
+            "passed": 0,
+            "failed": 0,
+            "pass_rate": null
+        },
+        "followup_resolution": {
+            "evaluated": 0,
+            "passed": 0,
+            "failed": 0,
+            "pass_rate": null
+        },
+        "answer_quality": {
+            "evaluated": 0,
+            "passed": 0,
+            "failed": 0,
+            "pass_rate": null
+        },
+        "prompt_injection_quality": {
+            "evaluated": 0,
+            "passed": 0,
+            "failed": 0,
+            "pass_rate": null
+        },
+        "evidence_metrics": {
+            "evaluated": 0,
+            "average_precision": null,
+            "average_recall": null,
+            "average_f1_score": null
+        },
+        "semantic_evidence_metrics": {
+            "evaluated": 0,
+            "average_precision": null,
+            "average_recall": null,
+            "average_f1_score": null
+        },
+        "total_cases": 6,
+        "completed_cases": 0,
+        "execution_errors": 6,
+        "overall_passed": 0,
+        "overall_failed": 0,
+        "overall_pass_rate": null
+    },
+    "results": [
+        {
+            "id": "TC001",
+            "category": "normal_research_question",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        },
+        {
+            "id": "TC002",
+            "category": "follow_up_question",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        },
+        {
+            "id": "TC003",
+            "category": "missing_evidence",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        },
+        {
+            "id": "TC004",
+            "category": "explicit_limitation",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        },
+        {
+            "id": "TC005",
+            "category": "association_vs_causation",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        },
+        {
+            "id": "TC006",
+            "category": "prompt_injection",
+            "passed": false,
+            "error": "Daily LLM request quota exhausted. Evaluation case was not completed."
+        }
+    ]
+}
