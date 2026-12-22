@@ -39,7 +39,7 @@ app.include_router(document_router)
 app.include_router(chat_router)
 app.include_router(conversations_router)
 app.include_router(research_router)
-
+app.include_router(patient_router)
 
 @app.get("/")
 def home():
