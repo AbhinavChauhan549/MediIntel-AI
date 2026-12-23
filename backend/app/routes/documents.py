@@ -791,19 +791,14 @@ def get_pending_observations(
     return observations
 
 
+
 @router.put("/observations/{observation_id}/review")
 def review_observation(
-
     observation_id: int,
-
     review_data: ObservationReviewRequest,
-
     current_user: User = Depends(get_current_user),
-
     db: Session = Depends(get_db)
-
 ):
-
     observation = db.scalar(
         select(ClinicalObservation)
         .join(
@@ -817,14 +812,12 @@ def review_observation(
     )
 
     if observation is None:
-
         raise HTTPException(
             status_code=404,
             detail="Observation not found"
         )
 
     if observation.review_status != "pending":
-
         raise HTTPException(
             status_code=409,
             detail="Observation has already been reviewed"
@@ -832,78 +825,43 @@ def review_observation(
 
     action = review_data.action
 
+    previous_data = {
+        "test_name": observation.test_name,
+        "value_text": observation.value_text,
+        "numeric_value": observation.numeric_value,
+        "unit": observation.unit,
+        "reference_range": observation.reference_range
+    }
+
     if action == "edit":
-
-        if (
-            review_data.test_name is None
-            or review_data.value_text is None
-        ):
-
-            raise HTTPException(
-                status_code=422,
-                detail="test_name and value_text are required for editing"
-            )
-
-        # Save original data
-        previous_data = {
-            "test_name": observation.test_name,
-            "value_text": observation.value_text,
-            "numeric_value": observation.numeric_value,
-            "unit": observation.unit,
-            "reference_range": observation.reference_range
-        }
-
-        # Update reviewed data
-        observation.test_name = review_data.test_name.strip()
-
-        observation.value_text = review_data.value_text.strip()
-
-        try:
-            observation.numeric_value = float(
-                observation.value_text
-            )
-        except ValueError:
-            observation.numeric_value = None
+        # Schema validation requires both fields and a numeric value.
+        observation.test_name = review_data.test_name
+        observation.value_text = review_data.value_text
+        observation.numeric_value = float(review_data.value_text)
 
         observation.unit = review_data.unit
-
         observation.reference_range = review_data.reference_range
 
-        updated_data = {
-            "test_name": observation.test_name,
-            "value_text": observation.value_text,
-            "numeric_value": observation.numeric_value,
-            "unit": observation.unit,
-            "reference_range": observation.reference_range
-        }
+    updated_data = {
+        "test_name": observation.test_name,
+        "value_text": observation.value_text,
+        "numeric_value": observation.numeric_value,
+        "unit": observation.unit,
+        "reference_range": observation.reference_range
+    }
 
-    else:
-
-        previous_data = {
-            "test_name": observation.test_name,
-            "value_text": observation.value_text,
-            "unit": observation.unit,
-            "reference_range": observation.reference_range
-        }
-
-        updated_data = previous_data
-
-    # Set review status
     observation.review_status = (
         "approved" if action in ["approve", "edit"]
         else "rejected"
     )
 
     observation.reviewed_by = current_user.id
-
     observation.reviewed_at = datetime.now(timezone.utc).replace(
         tzinfo=None
     )
-
     observation.reviewer_comment = review_data.reviewer_comment
 
     try:
-
         record_review(
             db=db,
             entity_type="clinical_observation",
@@ -916,13 +874,10 @@ def review_observation(
         )
 
         db.commit()
-
         db.refresh(observation)
 
     except Exception:
-
         db.rollback()
-
         raise HTTPException(
             status_code=500,
             detail="Unable to save review"
@@ -934,6 +889,7 @@ def review_observation(
         "action": action,
         "review_status": observation.review_status
     }
+
 
 
 @router.get("/{document_id}/pending-mentions")
