@@ -10,18 +10,36 @@ from app.models.clinical_observation import ClinicalObservation
 from app.models.patient import Patient
 
 
+# ---------------------------------------------------------
+# STEP 1: NORMALIZATION
+# ---------------------------------------------------------
+
 def normalize_test_name(test_name: str) -> str:
     """Normalize test names for matching."""
-    return " ".join(test_name.lower().strip().split())
+    return " ".join((test_name or "").lower().strip().split())
 
 
 def normalize_unit(unit: str | None) -> str:
-    """Normalize units without performing unsafe conversions."""
+    """
+    Normalize units without performing unsafe conversions.
+
+    Unit conversion is intentionally not performed because
+    different laboratory methods may use different conventions.
+    """
     return (unit or "").strip().lower()
 
 
-def compare_values(previous_value: float, latest_value: float) -> dict:
-    """Calculate numerical changes without assigning clinical meaning."""
+# ---------------------------------------------------------
+# STEP 2: NUMERICAL COMPARISON
+# ---------------------------------------------------------
+
+def compare_values(
+    previous_value: float,
+    latest_value: float
+) -> dict:
+    """
+    Calculate numerical changes without assigning clinical meaning.
+    """
 
     difference = latest_value - previous_value
 
@@ -49,17 +67,22 @@ def compare_values(previous_value: float, latest_value: float) -> dict:
     }
 
 
+# ---------------------------------------------------------
+# STEP 3: REFERENCE RANGE PARSING
+# ---------------------------------------------------------
+
 def classify_clinical_value(
     value: float | None,
     reference_range: str | None
 ) -> str:
     """
-    Classify a value using the reference range provided
-    by the laboratory report.
+    Classify a laboratory value using the reference range
+    supplied by the laboratory report.
 
     Supported formats:
         12 - 16
         12.0-16.0
+        12 to 16
         < 200
         <= 200
         > 60
@@ -69,7 +92,10 @@ def classify_clinical_value(
         within_range
         below_range
         above_range
+        at_threshold
         unknown
+
+    This function does not determine diagnosis or clinical risk.
     """
 
     if value is None or not reference_range:
@@ -77,9 +103,15 @@ def classify_clinical_value(
 
     reference_range = reference_range.strip()
 
+    if not reference_range:
+        return "unknown"
+
+    # Range format: 12 - 16 or 12 to 16
     range_match = re.fullmatch(
-        r"\s*(-?\d+(?:\.\d+)?)\s*[-–]\s*(-?\d+(?:\.\d+)?)\s*",
-        reference_range
+        r"\s*(-?\d+(?:\.\d+)?)\s*(?:[-–]|to)\s*"
+        r"(-?\d+(?:\.\d+)?)\s*",
+        reference_range,
+        flags=re.IGNORECASE
     )
 
     if range_match:
@@ -98,6 +130,7 @@ def classify_clinical_value(
 
         return "within_range"
 
+    # Threshold format: < 200, <= 200, > 60, >= 60
     limit_match = re.fullmatch(
         r"\s*(<=|>=|<|>)\s*(-?\d+(?:\.\d+)?)\s*",
         reference_range
@@ -107,6 +140,9 @@ def classify_clinical_value(
 
         operator = limit_match.group(1)
         limit = float(limit_match.group(2))
+
+        if value == limit:
+            return "at_threshold"
 
         if operator == "<":
             return (
@@ -139,18 +175,31 @@ def classify_clinical_value(
     return "unknown"
 
 
+# ---------------------------------------------------------
+# STEP 4: REFERENCE STATUS CHANGE
+# ---------------------------------------------------------
+
 def interpret_status_change(
     previous_status: str,
     latest_status: str
 ) -> str:
     """
-    Identify changes in reference-range classification.
+    Identify changes in laboratory reference-range status.
 
-    Does not determine whether a change is clinically
-    beneficial or harmful.
+    This function describes reference-range movement only.
+    It does not determine whether the patient has improved
+    or deteriorated clinically.
     """
 
-    if "unknown" in (previous_status, latest_status):
+    uncertain_statuses = {
+        "unknown",
+        "at_threshold"
+    }
+
+    if (
+        previous_status in uncertain_statuses
+        or latest_status in uncertain_statuses
+    ):
         return "insufficient_reference_data"
 
     if previous_status == latest_status:
@@ -171,6 +220,10 @@ def interpret_status_change(
     return "changed_abnormal_status"
 
 
+# ---------------------------------------------------------
+# STEP 5: CONSERVATIVE CLINICAL TREND INTERPRETATION
+# ---------------------------------------------------------
+
 def interpret_clinical_trend(
     previous_status: str,
     latest_status: str,
@@ -179,20 +232,26 @@ def interpret_clinical_trend(
     latest_reference_range: str | None,
 ) -> dict:
     """
-    Provide conservative trend interpretation using
-    report-specific reference ranges.
+    Provide conservative reference-range-based interpretation.
 
-    This function does not diagnose or recommend treatment.
+    Important:
+    - Does not diagnose disease.
+    - Does not prescribe treatment.
+    - Does not infer clinical improvement from numerical direction.
+    - Does not assume every laboratory parameter has the same
+      clinical directionality.
     """
 
     if status_change == "insufficient_reference_data":
+
         return {
             "category": "insufficient_data",
             "explanation": (
-                "Reference-range information is unavailable or "
-                "could not be interpreted. A clinical trend cannot "
-                "be established."
+                "Reference-range information is missing, "
+                "unrecognized, or at a threshold boundary. "
+                "A reliable clinical trend cannot be established."
             ),
+            "interpretation_basis": "reference_range_only",
         }
 
     # Check whether laboratory reference ranges changed.
@@ -201,70 +260,90 @@ def interpret_clinical_trend(
         != (latest_reference_range or "").strip()
     )
 
-    if ranges_differ and status_change in (
-        "moved_into_reference_range",
-        "moved_out_of_reference_range",
-    ):
+    # Different reference ranges can produce misleading
+    # comparisons between reports.
+    if ranges_differ:
+
         return {
             "category": "needs_clinical_context",
             "explanation": (
-                "The reference ranges differ between reports. "
-                "The apparent change in clinical status may be "
-                "related to different laboratory reference criteria."
+                "The laboratory reference ranges differ between "
+                "the two reports. The apparent change in status "
+                "may be related to different laboratory criteria. "
+                "Clinical interpretation requires additional context."
             ),
+            "interpretation_basis": "reference_range_only",
         }
 
     if status_change == "moved_into_reference_range":
+
         return {
             "category": "potentially_favorable",
             "explanation": (
-                "The value moved from outside the reference range "
-                "to within the reference range. This may represent "
-                "a favorable change, but clinical interpretation "
-                "requires professional review."
+                "The value moved from outside the laboratory "
+                "reference range to within it. This is a potentially "
+                "favorable reference-range change, but does not "
+                "independently establish clinical improvement. "
+                "Test-specific interpretation and clinical context "
+                "are required."
             ),
+            "interpretation_basis": "reference_range_only",
         }
 
     if status_change == "moved_out_of_reference_range":
+
         return {
             "category": "potentially_unfavorable",
             "explanation": (
-                "The value moved from within the reference range "
-                "to outside the reference range. Clinical follow-up "
-                "may be appropriate."
+                "The value moved from within the laboratory "
+                "reference range to outside it. This warrants "
+                "clinical context and may merit professional review. "
+                "It does not independently establish clinical "
+                "deterioration."
             ),
+            "interpretation_basis": "reference_range_only",
         }
 
     if status_change == "unchanged_status":
 
         if previous_status == "within_range":
+
             return {
                 "category": "within_reference_range",
                 "explanation": (
                     "The value was within the laboratory reference "
                     "range in both reports. This does not establish "
-                    "that the numerical change is clinically insignificant."
+                    "that the numerical change is clinically "
+                    "insignificant."
                 ),
+                "interpretation_basis": "reference_range_only",
             }
 
         return {
             "category": "persistent_abnormality",
             "explanation": (
-                "The value remained outside the laboratory reference "
-                "range in both reports. Its significance depends on "
-                "the patient's clinical context."
+                "The value remained outside the laboratory "
+                "reference range in both reports. Its significance "
+                "depends on the specific test, patient characteristics, "
+                "and clinical context."
             ),
+            "interpretation_basis": "reference_range_only",
         }
 
     return {
         "category": "needs_clinical_context",
         "explanation": (
-            "The clinical status changed, but the available "
-            "reference-range information is insufficient to "
-            "determine whether the change is favorable or unfavorable."
+            "The reference-range status changed, but the available "
+            "information is insufficient to determine its clinical "
+            "significance."
         ),
+        "interpretation_basis": "reference_range_only",
     }
 
+
+# ---------------------------------------------------------
+# STEP 6: PATIENT AGE CALCULATION
+# ---------------------------------------------------------
 
 def calculate_age(
     date_of_birth: date | None,
@@ -289,6 +368,31 @@ def calculate_age(
     return age
 
 
+# ---------------------------------------------------------
+# STEP 7: OBSERVATION GROUPING
+# ---------------------------------------------------------
+
+def group_observations(observations):
+    """Group observations by normalized test name."""
+
+    grouped = {}
+
+    for observation in observations:
+
+        key = normalize_test_name(observation.test_name)
+
+        if not key:
+            continue
+
+        grouped.setdefault(key, []).append(observation)
+
+    return grouped
+
+
+# ---------------------------------------------------------
+# STEP 8: MAIN LONGITUDINAL COMPARISON SERVICE
+# ---------------------------------------------------------
+
 def compare_clinical_reports(
     db: Session,
     patient_id: int,
@@ -309,9 +413,30 @@ def compare_clinical_reports(
         - Conservative trend interpretation
         - Patient demographic context
         - Age at both report dates
+
+    Does not:
+        - Diagnose medical conditions
+        - Prescribe treatment
+        - Recommend medication changes
+        - Assume numerical direction means improvement
     """
 
-    # Step 1: Retrieve the patient using ownership validation.
+    # -----------------------------------------------------
+    # STEP 8.1: Validate input
+    # -----------------------------------------------------
+
+    if not condition_name or not condition_name.strip():
+
+        return {
+            "message": "A medical condition must be specified.",
+            "comparisons": [],
+        }
+
+    condition_name = condition_name.strip()
+
+    # -----------------------------------------------------
+    # STEP 8.2: Retrieve patient with ownership validation
+    # -----------------------------------------------------
 
     patient = db.scalar(
         select(Patient).where(
@@ -321,19 +446,22 @@ def compare_clinical_reports(
     )
 
     if patient is None:
+
         return {
             "message": "Patient not found.",
-            "comparisons": []
+            "comparisons": [],
         }
 
-    # Step 2: Retrieve the two latest eligible reports.
+    # -----------------------------------------------------
+    # STEP 8.3: Retrieve two latest eligible reports
+    # -----------------------------------------------------
 
     documents = db.scalars(
         select(Document)
         .where(
             Document.patient_id == patient_id,
             Document.owner_id == owner_id,
-            Document.condition_name.ilike(condition_name.strip()),
+            Document.condition_name.ilike(condition_name),
             Document.report_date.is_not(None),
             Document.clinical_extraction_status == "completed",
         )
@@ -345,8 +473,12 @@ def compare_clinical_reports(
     ).all()
 
     if len(documents) < 2:
+
         return {
-            "message": "At least two completed reports are required.",
+            "message": (
+                "At least two completed reports are required "
+                "for longitudinal comparison."
+            ),
             "reports_found": len(documents),
             "comparisons": [],
         }
@@ -354,7 +486,9 @@ def compare_clinical_reports(
     latest_document = documents[0]
     previous_document = documents[1]
 
-    # Step 3: Retrieve approved observations.
+    # -----------------------------------------------------
+    # STEP 8.4: Retrieve approved observations only
+    # -----------------------------------------------------
 
     previous_observations = db.scalars(
         select(ClinicalObservation)
@@ -372,27 +506,21 @@ def compare_clinical_reports(
         )
     ).all()
 
-    # Step 4: Group observations by normalized test name.
+    # -----------------------------------------------------
+    # STEP 8.5: Group observations
+    # -----------------------------------------------------
 
-    previous_grouped = {}
+    previous_grouped = group_observations(previous_observations)
 
-    for observation in previous_observations:
-        key = normalize_test_name(observation.test_name)
-
-        previous_grouped.setdefault(key, []).append(observation)
-
-    latest_grouped = {}
-
-    for observation in latest_observations:
-        key = normalize_test_name(observation.test_name)
-
-        latest_grouped.setdefault(key, []).append(observation)
+    latest_grouped = group_observations(latest_observations)
 
     comparisons = []
     unmatched_tests = []
     ambiguous_tests = []
 
-    # Step 5: Match observations between reports.
+    # -----------------------------------------------------
+    # STEP 8.6: Match observations between reports
+    # -----------------------------------------------------
 
     for test_key, previous_items in previous_grouped.items():
 
@@ -407,11 +535,16 @@ def compare_clinical_reports(
 
             continue
 
+        # Multiple observations for the same test cannot
+        # be safely matched without additional metadata.
         if len(previous_items) != 1 or len(latest_items) != 1:
 
             ambiguous_tests.append({
                 "test_name": previous_items[0].test_name,
-                "reason": "Multiple observations found for this test.",
+                "reason": (
+                    "Multiple observations found for this test. "
+                    "Automatic matching was skipped."
+                ),
             })
 
             continue
@@ -419,20 +552,31 @@ def compare_clinical_reports(
         previous = previous_items[0]
         latest = latest_items[0]
 
-        # Step 6: Check unit compatibility.
+        # -------------------------------------------------
+        # STEP 8.7: Check unit compatibility
+        # -------------------------------------------------
 
-        if normalize_unit(previous.unit) != normalize_unit(latest.unit):
+        previous_unit = normalize_unit(previous.unit)
+        latest_unit = normalize_unit(latest.unit)
+
+        if previous_unit != latest_unit:
 
             comparisons.append({
                 "test_name": previous.test_name,
                 "comparison_status": "incompatible_units",
                 "previous_unit": previous.unit,
                 "latest_unit": latest.unit,
+                "message": (
+                    "The units differ between reports. "
+                    "Numerical comparison was skipped."
+                ),
             })
 
             continue
 
-        # Step 7: Require numeric values.
+        # -------------------------------------------------
+        # STEP 8.8: Require numeric values
+        # -------------------------------------------------
 
         if (
             previous.numeric_value is None
@@ -445,18 +589,26 @@ def compare_clinical_reports(
                 "previous_value": previous.value_text,
                 "latest_value": latest.value_text,
                 "unit": latest.unit,
+                "message": (
+                    "One or both observations do not contain "
+                    "a usable numeric value."
+                ),
             })
 
             continue
 
-        # Step 8: Calculate numerical changes.
+        # -------------------------------------------------
+        # STEP 8.9: Calculate numerical changes
+        # -------------------------------------------------
 
         value_comparison = compare_values(
             previous.numeric_value,
             latest.numeric_value,
         )
 
-        # Step 9: Classify both values using report ranges.
+        # -------------------------------------------------
+        # STEP 8.10: Classify both reference-range statuses
+        # -------------------------------------------------
 
         previous_status = classify_clinical_value(
             previous.numeric_value,
@@ -468,14 +620,18 @@ def compare_clinical_reports(
             latest.reference_range
         )
 
-        # Step 10: Interpret status changes.
+        # -------------------------------------------------
+        # STEP 8.11: Interpret reference-range movement
+        # -------------------------------------------------
 
         status_change = interpret_status_change(
             previous_status,
             latest_status
         )
 
-        # Step 11: Interpret the clinical trend conservatively.
+        # -------------------------------------------------
+        # STEP 8.12: Interpret clinical trend conservatively
+        # -------------------------------------------------
 
         trend_interpretation = interpret_clinical_trend(
             previous_status=previous_status,
@@ -485,7 +641,9 @@ def compare_clinical_reports(
             latest_reference_range=latest.reference_range,
         )
 
-        # Step 12: Build comparison result.
+        # -------------------------------------------------
+        # STEP 8.13: Build comparison result
+        # -------------------------------------------------
 
         comparisons.append({
             "test_name": latest.test_name,
@@ -503,9 +661,12 @@ def compare_clinical_reports(
             "clinical_status_change": status_change,
 
             "trend_interpretation": trend_interpretation,
+
         })
 
-    # Step 13: Identify tests newly present in latest report.
+    # -----------------------------------------------------
+    # STEP 8.14: Identify tests newly present in latest report
+    # -----------------------------------------------------
 
     for test_key, latest_items in latest_grouped.items():
 
@@ -516,7 +677,9 @@ def compare_clinical_reports(
                 "available_in": "latest_report",
             })
 
-    # Step 14: Return complete comparison response.
+    # -----------------------------------------------------
+    # STEP 8.15: Return complete comparison response
+    # -----------------------------------------------------
 
     return {
         "patient_id": patient_id,
@@ -553,6 +716,16 @@ def compare_clinical_reports(
         },
 
         "comparisons": comparisons,
+
         "unmatched_tests": unmatched_tests,
+
         "ambiguous_tests": ambiguous_tests,
+
+        "interpretation_notice": (
+            "Numerical changes and reference-range classifications "
+            "are descriptive. They do not independently establish "
+            "clinical improvement, deterioration, or diagnosis. "
+            "Interpretation requires test-specific and patient-specific "
+            "clinical context."
+        ),
     }
