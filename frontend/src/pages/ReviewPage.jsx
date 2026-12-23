@@ -14,7 +14,6 @@ function ReviewPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
 
-    // Load document review data
     const loadReviewData = async () => {
         try {
             setLoading(true);
@@ -49,7 +48,6 @@ function ReviewPage() {
 
         } catch (err) {
             console.error(err);
-
             setError(
                 err.response?.data?.detail ||
                 "Unable to load document review data"
@@ -73,7 +71,7 @@ function ReviewPage() {
     // Approve or reject observation
     const reviewObservation = async (observationId, action) => {
         try {
-            await API.put(
+            const response = await API.put(
                 `/api/documents/observations/${observationId}/review`,
                 {
                     action,
@@ -81,8 +79,16 @@ function ReviewPage() {
                 }
             );
 
+            const updatedStatus =
+                response.data.review_status ||
+                (action === "reject" ? "rejected" : "approved");
+
             setObservations(prev =>
-                prev.filter(item => item.id !== observationId)
+                prev.map(item =>
+                    item.id === observationId
+                        ? { ...item, review_status: updatedStatus }
+                        : item
+                )
             );
 
         } catch (err) {
@@ -93,10 +99,10 @@ function ReviewPage() {
         }
     };
 
-    // Approve or reject mention
+    // Approve or reject clinical mention
     const reviewMention = async (mentionId, action) => {
         try {
-            await API.put(
+            const response = await API.put(
                 `/api/documents/mentions/${mentionId}/review`,
                 {
                     action,
@@ -104,8 +110,16 @@ function ReviewPage() {
                 }
             );
 
+            const updatedStatus =
+                response.data.review_status ||
+                (action === "reject" ? "rejected" : "approved");
+
             setMentions(prev =>
-                prev.filter(item => item.id !== mentionId)
+                prev.map(item =>
+                    item.id === mentionId
+                        ? { ...item, review_status: updatedStatus }
+                        : item
+                )
             );
 
         } catch (err) {
@@ -131,7 +145,7 @@ function ReviewPage() {
         }
 
         try {
-            await API.put(
+            const response = await API.put(
                 `/api/documents/observations/${item.id}/review`,
                 {
                     action: "edit",
@@ -144,7 +158,17 @@ function ReviewPage() {
             );
 
             setObservations(prev =>
-                prev.filter(obs => obs.id !== item.id)
+                prev.map(obs =>
+                    obs.id === item.id
+                        ? {
+                            ...obs,
+                            value_text: newValue.trim(),
+                            numeric_value: Number(newValue.trim()),
+                            review_status:
+                                response.data.review_status || "approved"
+                        }
+                        : obs
+                )
             );
 
         } catch (err) {
@@ -175,18 +199,12 @@ function ReviewPage() {
         <div className="review-page">
 
             <div className="review-header">
-
                 <div>
                     <h1>Clinical Review</h1>
-
-                    <p>
-                        Document ID: {documentId}
-                    </p>
+                    <p>Document ID: {documentId}</p>
                 </div>
 
                 <div className="review-header-actions">
-
-                    {/* NEW: Navigate to MediIntel AI Chat */}
                     <button
                         type="button"
                         className="chat-btn"
@@ -202,16 +220,13 @@ function ReviewPage() {
                     >
                         Refresh
                     </button>
-
                 </div>
-
             </div>
 
             <div className="review-layout">
 
                 {/* PDF VIEWER */}
                 <section className="pdf-section">
-
                     <h2>Original Document</h2>
 
                     {pdfUrl && (
@@ -221,7 +236,6 @@ function ReviewPage() {
                             className="pdf-viewer"
                         />
                     )}
-
                 </section>
 
                 {/* CLINICAL REVIEW */}
@@ -230,28 +244,32 @@ function ReviewPage() {
                     <h2>Laboratory Observations</h2>
 
                     {observations.length === 0 ? (
-
                         <p className="empty-message">
-                            No pending laboratory observations.
+                            No laboratory observations available.
                         </p>
-
                     ) : (
-
                         observations.map(item => (
-
                             <div
                                 className="review-card"
                                 key={item.id}
                             >
-
                                 <div className="card-heading">
-
                                     <h3>{item.test_name}</h3>
 
-                                    <span className="pending-badge">
-                                        Pending
+                                    <span
+                                        className={
+                                            item.review_status === "approved"
+                                                ? "approved-badge"
+                                                : item.review_status === "rejected"
+                                                ? "rejected-badge"
+                                                : "pending-badge"
+                                        }
+                                    >
+                                        {item.review_status
+                                            ? item.review_status.charAt(0).toUpperCase() +
+                                              item.review_status.slice(1)
+                                            : "Pending"}
                                     </span>
-
                                 </div>
 
                                 <p>
@@ -278,39 +296,39 @@ function ReviewPage() {
                                     Source page: {item.document_page_id}
                                 </p>
 
-                                <div className="review-actions">
+                                {(!item.review_status ||
+                                    item.review_status === "pending") && (
+                                    <div className="review-actions">
 
-                                    <button
-                                        className="approve-btn"
-                                        onClick={() =>
-                                            reviewObservation(item.id, "approve")
-                                        }
-                                    >
-                                        Approve
-                                    </button>
+                                        <button
+                                            className="approve-btn"
+                                            onClick={() =>
+                                                reviewObservation(item.id, "approve")
+                                            }
+                                        >
+                                            Approve
+                                        </button>
 
-                                    <button
-                                        className="edit-btn"
-                                        onClick={() => editObservation(item)}
-                                    >
-                                        Edit
-                                    </button>
+                                        <button
+                                            className="edit-btn"
+                                            onClick={() => editObservation(item)}
+                                        >
+                                            Edit
+                                        </button>
 
-                                    <button
-                                        className="reject-btn"
-                                        onClick={() =>
-                                            reviewObservation(item.id, "reject")
-                                        }
-                                    >
-                                        Reject
-                                    </button>
+                                        <button
+                                            className="reject-btn"
+                                            onClick={() =>
+                                                reviewObservation(item.id, "reject")
+                                            }
+                                        >
+                                            Reject
+                                        </button>
 
-                                </div>
-
+                                    </div>
+                                )}
                             </div>
-
                         ))
-
                     )}
 
                     <h2 className="mentions-heading">
@@ -318,28 +336,32 @@ function ReviewPage() {
                     </h2>
 
                     {mentions.length === 0 ? (
-
                         <p className="empty-message">
-                            No pending clinical mentions.
+                            No clinical mentions available.
                         </p>
-
                     ) : (
-
                         mentions.map(item => (
-
                             <div
                                 className="review-card"
                                 key={item.id}
                             >
-
                                 <div className="card-heading">
-
                                     <h3>{item.entity_text}</h3>
 
-                                    <span className="pending-badge">
-                                        Pending
+                                    <span
+                                        className={
+                                            item.review_status === "approved"
+                                                ? "approved-badge"
+                                                : item.review_status === "rejected"
+                                                ? "rejected-badge"
+                                                : "pending-badge"
+                                        }
+                                    >
+                                        {item.review_status
+                                            ? item.review_status.charAt(0).toUpperCase() +
+                                              item.review_status.slice(1)
+                                            : "Pending"}
                                     </span>
-
                                 </div>
 
                                 <p>
@@ -351,38 +373,34 @@ function ReviewPage() {
                                     {item.context}
                                 </p>
 
-                                <div className="review-actions">
+                                {(!item.review_status ||
+                                    item.review_status === "pending") && (
+                                    <div className="review-actions">
+                                        <button
+                                            className="approve-btn"
+                                            onClick={() =>
+                                                reviewMention(item.id, "approve")
+                                            }
+                                        >
+                                            Approve
+                                        </button>
 
-                                    <button
-                                        className="approve-btn"
-                                        onClick={() =>
-                                            reviewMention(item.id, "approve")
-                                        }
-                                    >
-                                        Approve
-                                    </button>
-
-                                    <button
-                                        className="reject-btn"
-                                        onClick={() =>
-                                            reviewMention(item.id, "reject")
-                                        }
-                                    >
-                                        Reject
-                                    </button>
-
-                                </div>
-
+                                        <button
+                                            className="reject-btn"
+                                            onClick={() =>
+                                                reviewMention(item.id, "reject")
+                                            }
+                                        >
+                                            Reject
+                                        </button>
+                                    </div>
+                                )}
                             </div>
-
                         ))
-
                     )}
 
                 </section>
-
             </div>
-
         </div>
     );
 }
