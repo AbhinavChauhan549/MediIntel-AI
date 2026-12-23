@@ -476,3 +476,114 @@
         width: 100%;
     }
 }
+
+/* ================================
+   Medical Report Upload Form
+================================ */
+
+.documents-section .upload-form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 24px;
+    margin-top: 26px;
+    padding: 24px;
+    background: #f8fafc;
+    border: 1px solid #e5eaf0;
+    border-radius: 12px;
+}
+
+.documents-section .upload-field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    min-width: 0;
+}
+
+.documents-section .upload-field label {
+    display: block;
+    margin: 0;
+    color: #263445;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.documents-section .upload-field input {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #263445;
+    font-family: inherit;
+    font-size: 14px;
+    outline: none;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.documents-section .upload-field input:focus {
+    border-color: #168477;
+    box-shadow: 0 0 0 3px rgba(22, 132, 119, 0.12);
+}
+
+.documents-section .upload-field input::placeholder {
+    color: #94a3b8;
+}
+
+.documents-section .upload-field small {
+    display: block;
+    margin: 0;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.5;
+}
+
+.documents-section .upload-actions {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    margin-top: 2px;
+}
+
+.documents-section .upload-actions .upload-button {
+    min-height: 44px;
+    padding: 11px 22px;
+    border: none;
+    border-radius: 8px;
+    background: #147d72;
+    color: #ffffff;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s ease, transform 0.2s ease;
+}
+
+.documents-section .upload-actions .upload-button:hover:not(:disabled) {
+    background: #10665d;
+    transform: translateY(-1px);
+}
+
+.documents-section .upload-actions .upload-button:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
+}
+
+/* Mobile layout */
+@media (max-width: 640px) {
+    .documents-section .upload-form {
+        grid-template-columns: 1fr;
+        gap: 18px;
+        padding: 18px;
+    }
+
+    .documents-section .upload-actions {
+        grid-column: 1;
+    }
+
+    .documents-section .upload-actions .upload-button {
+        width: 100%;
+    }
+}
