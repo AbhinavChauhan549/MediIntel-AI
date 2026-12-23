@@ -15,7 +15,9 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy import and_, delete, or_
 
+from app.services.vector_store import delete_document_chunks
 from app.database.connection import get_db
 from app.dependencies.auth import get_current_user
 from app.models.clinical_mention import ClinicalMention
@@ -1229,3 +1231,121 @@ def index_uploaded_document(
             status_code=500,
             detail="Document indexing failed."
         )
+
+
+@router.delete("/{document_id}")
+def delete_uploaded_document(
+    document_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    # 1. Verify document ownership.
+    document = db.scalar(
+        select(Document).where(
+            Document.id == document_id,
+            Document.owner_id == current_user.id
+        )
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found"
+        )
+
+    # 2. Resolve and validate the stored file path.
+    storage_root = STORAGE_DIR.resolve()
+    file_path = (BASE_DIR / document.stored_path).resolve()
+
+    if not file_path.is_relative_to(storage_root):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document storage path"
+        )
+
+    # 3. Collect related clinical record IDs.
+    observation_ids = db.scalars(
+        select(ClinicalObservation.id).where(
+            ClinicalObservation.document_id == document_id
+        )
+    ).all()
+
+    mention_ids = db.scalars(
+        select(ClinicalMention.id).where(
+            ClinicalMention.document_id == document_id
+        )
+    ).all()
+
+    # 4. Remove ChromaDB chunks first.
+    # If this fails, keep the database records intact.
+    try:
+        delete_document_chunks(document_id)
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to remove document search index. Please retry."
+        )
+
+    # 5. Delete related database records.
+    try:
+        if observation_ids:
+            db.execute(
+                delete(ReviewHistory).where(
+                    and_(
+                        ReviewHistory.entity_type == "clinical_observation",
+                        ReviewHistory.entity_id.in_(observation_ids)
+                    )
+                )
+            )
+
+        if mention_ids:
+            db.execute(
+                delete(ReviewHistory).where(
+                    and_(
+                        ReviewHistory.entity_type == "clinical_mention",
+                        ReviewHistory.entity_id.in_(mention_ids)
+                    )
+                )
+            )
+
+        db.execute(
+            delete(ClinicalObservation).where(
+                ClinicalObservation.document_id == document_id
+            )
+        )
+
+        db.execute(
+            delete(ClinicalMention).where(
+                ClinicalMention.document_id == document_id
+            )
+        )
+
+        # DocumentPage records are removed by the document's
+        # relationship cascade and database ON DELETE CASCADE.
+        db.delete(document)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to delete document database records"
+        )
+
+    # 6. Remove the physical file after the database commit.
+    file_cleanup_warning = None
+
+    try:
+        if file_path.is_file():
+            file_path.unlink()
+    except OSError:
+        file_cleanup_warning = (
+            "Database and search index were deleted, "
+            "but the stored file could not be removed."
+        )
+
+    return {
+        "message": "Document deleted successfully",
+        "document_id": document_id,
+        "file_cleanup_warning": file_cleanup_warning
+    }

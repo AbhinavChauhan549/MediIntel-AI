@@ -13,6 +13,7 @@ function Dashboard() {
     const [loading, setLoading] = useState(true);
     const [uploading, setUploading] = useState(false);
     const [processingId, setProcessingId] = useState(null);
+    const [deletingId, setDeletingId] = useState(null);
 
     // Upload form states
     const [patientId, setPatientId] = useState("");
@@ -170,6 +171,42 @@ function Dashboard() {
 
         } finally {
             setProcessingId(null);
+        }
+    };
+
+    // Delete document
+    const handleDelete = async (documentId, filename) => {
+        const confirmed = window.confirm(
+            `Are you sure you want to permanently delete "${filename}"?\n\n` +
+            "This will also delete its extracted clinical data, review history, " +
+            "and indexed search data. This action cannot be undone."
+        );
+
+        if (!confirmed) return;
+
+        setDeletingId(documentId);
+        setError("");
+        setSuccess("");
+
+        try {
+            await API.delete(`/api/documents/${documentId}`);
+
+            // Immediately remove the deleted document from the UI.
+            setDocuments((previousDocuments) =>
+                previousDocuments.filter(
+                    (doc) => doc.id !== documentId
+                )
+            );
+
+            setSuccess("Document and its associated data deleted successfully.");
+
+        } catch (err) {
+            setError(
+                err.response?.data?.detail ||
+                "Unable to delete the document. Please try again."
+            );
+        } finally {
+            setDeletingId(null);
         }
     };
 
@@ -509,7 +546,10 @@ function Dashboard() {
 
                                             <button
                                                 className="process-button"
-                                                disabled={processingId !== null}
+                                                disabled={
+                                                    processingId !== null ||
+                                                    deletingId !== null
+                                                }
                                                 onClick={() =>
                                                     handleProcessing(doc.id)
                                                 }
@@ -528,6 +568,7 @@ function Dashboard() {
                                                     onClick={() =>
                                                         navigate(`/review/${doc.id}`)
                                                     }
+                                                    disabled={deletingId !== null}
                                                 >
                                                     Review
                                                 </button>
@@ -537,6 +578,7 @@ function Dashboard() {
                                                     onClick={() =>
                                                         navigate(`/chat/${doc.id}`)
                                                     }
+                                                    disabled={deletingId !== null}
                                                 >
                                                     Chat
                                                 </button>
@@ -544,6 +586,25 @@ function Dashboard() {
                                             </>
 
                                         )}
+
+                                        {/* Delete document */}
+                                        <button
+                                            className="delete-button"
+                                            onClick={() =>
+                                                handleDelete(
+                                                    doc.id,
+                                                    doc.original_filename
+                                                )
+                                            }
+                                            disabled={
+                                                deletingId !== null ||
+                                                processingId === doc.id
+                                            }
+                                        >
+                                            {deletingId === doc.id
+                                                ? "Deleting..."
+                                                : "Delete"}
+                                        </button>
 
                                     </div>
 

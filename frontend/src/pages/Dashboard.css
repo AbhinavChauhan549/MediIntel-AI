@@ -322,3 +322,23 @@
         justify-content: flex-start;
     }
 }
+
+.delete-button {
+    background: #dc2626;
+    color: #ffffff;
+    border: none;
+    padding: 9px 16px;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+    transition: background 0.2s ease;
+}
+
+.delete-button:hover:not(:disabled) {
+    background: #b91c1c;
+}
+
+.delete-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
