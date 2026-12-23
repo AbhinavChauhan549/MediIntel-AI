@@ -15,6 +15,12 @@ function Dashboard() {
     const [processingId, setProcessingId] = useState(null);
     const [deletingId, setDeletingId] = useState(null);
 
+    // Account deletion states
+    const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
+    const [deletePassword, setDeletePassword] = useState("");
+    const [deleteConfirmation, setDeleteConfirmation] = useState("");
+    const [deletingAccount, setDeletingAccount] = useState(false);
+
     // Upload form states
     const [patientId, setPatientId] = useState("");
     const [reportDate, setReportDate] = useState("");
@@ -198,7 +204,9 @@ function Dashboard() {
                 )
             );
 
-            setSuccess("Document and its associated data deleted successfully.");
+            setSuccess(
+                "Document and its associated data deleted successfully."
+            );
 
         } catch (err) {
             setError(
@@ -214,6 +222,48 @@ function Dashboard() {
     const handleLogout = () => {
         localStorage.removeItem("access_token");
         navigate("/login");
+    };
+
+    // Delete account permanently
+    const handleDeleteAccount = async (event) => {
+        event.preventDefault();
+
+        if (deleteConfirmation !== "DELETE") {
+            setError(
+                'Please type DELETE to confirm account deletion.'
+            );
+            return;
+        }
+
+        if (!deletePassword.trim()) {
+            setError("Please enter your current password.");
+            return;
+        }
+
+        setDeletingAccount(true);
+        setError("");
+        setSuccess("");
+
+        try {
+            await API.delete("/api/auth/account", {
+                data: {
+                    password: deletePassword
+                }
+            });
+
+            // Clear authentication after successful deletion
+            localStorage.removeItem("access_token");
+
+            navigate("/login", { replace: true });
+
+        } catch (err) {
+            setError(
+                err.response?.data?.detail ||
+                "Account deletion failed. Please try again."
+            );
+
+            setDeletingAccount(false);
+        }
     };
 
     // Format file size
@@ -272,6 +322,20 @@ function Dashboard() {
                         Health Progress
                     </button>
 
+                    {/* Delete Account */}
+                    <button
+                        className="delete-account-nav-button"
+                        onClick={() => {
+                            setError("");
+                            setSuccess("");
+                            setDeletePassword("");
+                            setDeleteConfirmation("");
+                            setDeleteAccountOpen(true);
+                        }}
+                    >
+                        Delete Account
+                    </button>
+
                     <button onClick={handleLogout}>
                         Logout
                     </button>
@@ -310,6 +374,95 @@ function Dashboard() {
                 {success && (
                     <div className="dashboard-alert success">
                         {success}
+                    </div>
+                )}
+
+                {/* Account deletion confirmation dialog */}
+                {deleteAccountOpen && (
+                    <div className="delete-account-overlay">
+                        <div
+                            className="delete-account-modal"
+                            role="dialog"
+                            aria-modal="true"
+                            aria-labelledby="delete-account-title"
+                        >
+                            <h2 id="delete-account-title">
+                                Delete Your Account?
+                            </h2>
+
+                            <p>
+                                This action is permanent. Your account,
+                                uploaded medical documents, clinical data,
+                                patient records, conversations, and associated
+                                information will be deleted.
+                            </p>
+
+                            <form onSubmit={handleDeleteAccount}>
+
+                                <label htmlFor="deletePassword">
+                                    Current Password
+                                </label>
+
+                                <input
+                                    id="deletePassword"
+                                    type="password"
+                                    value={deletePassword}
+                                    onChange={(e) =>
+                                        setDeletePassword(e.target.value)
+                                    }
+                                    placeholder="Enter your current password"
+                                    autoComplete="current-password"
+                                    required
+                                    disabled={deletingAccount}
+                                />
+
+                                <label htmlFor="deleteConfirmation">
+                                    Type DELETE to confirm
+                                </label>
+
+                                <input
+                                    id="deleteConfirmation"
+                                    type="text"
+                                    value={deleteConfirmation}
+                                    onChange={(e) =>
+                                        setDeleteConfirmation(e.target.value)
+                                    }
+                                    placeholder="DELETE"
+                                    required
+                                    disabled={deletingAccount}
+                                />
+
+                                <div className="delete-account-modal-actions">
+
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setDeleteAccountOpen(false);
+                                            setDeletePassword("");
+                                            setDeleteConfirmation("");
+                                        }}
+                                        disabled={deletingAccount}
+                                    >
+                                        Cancel
+                                    </button>
+
+                                    <button
+                                        type="submit"
+                                        disabled={
+                                            deletingAccount ||
+                                            deleteConfirmation !== "DELETE" ||
+                                            !deletePassword.trim()
+                                        }
+                                    >
+                                        {deletingAccount
+                                            ? "Deleting Account..."
+                                            : "Permanently Delete Account"}
+                                    </button>
+
+                                </div>
+
+                            </form>
+                        </div>
                     </div>
                 )}
 
