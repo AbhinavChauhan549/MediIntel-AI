@@ -141,36 +141,17 @@ def classify_clinical_value(
         operator = limit_match.group(1)
         limit = float(limit_match.group(2))
 
-        if value == limit:
-            return "at_threshold"
-
         if operator == "<":
-            return (
-                "within_range"
-                if value < limit
-                else "above_range"
-            )
+            return "within_range" if value < limit else "above_range"
 
         if operator == "<=":
-            return (
-                "within_range"
-                if value <= limit
-                else "above_range"
-            )
+            return "within_range" if value <= limit else "above_range"
 
         if operator == ">":
-            return (
-                "within_range"
-                if value > limit
-                else "below_range"
-            )
+            return "within_range" if value > limit else "below_range"
 
         if operator == ">=":
-            return (
-                "within_range"
-                if value >= limit
-                else "below_range"
-            )
+            return "within_range" if value >= limit else "below_range"
 
     return "unknown"
 
@@ -505,7 +486,35 @@ def compare_clinical_reports(
             ClinicalObservation.review_status == "approved",
         )
     ).all()
+    # -----------------------------------------------------
+    # STEP 8.4.1: Handle reports without approved observations
+    # -----------------------------------------------------
 
+    if not previous_observations and not latest_observations:
+        return {
+            "patient_id": patient_id,
+            "condition_name": condition_name,
+            "previous_report": {
+                "document_id": previous_document.id,
+                "report_date": previous_document.report_date,
+            },
+            "latest_report": {
+                "document_id": latest_document.id,
+                "report_date": latest_document.report_date,
+            },
+            "approved_observations": {
+                "previous": 0,
+                "latest": 0,
+            },
+            "comparisons": [],
+            "unmatched_tests": [],
+            "ambiguous_tests": [],
+            "message": (
+                "No approved clinical observations are available "
+                "in either report. Review the extracted observations "
+                "before attempting a comparison."
+            ),
+        }
     # -----------------------------------------------------
     # STEP 8.5: Group observations
     # -----------------------------------------------------
