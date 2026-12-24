@@ -1,4 +1,3 @@
-
 from datetime import date, datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -17,6 +16,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, delete, or_
 
+from app.core.storage_paths import (
+    BASE_DIR,
+    STORAGE_DIR,
+    resolve_stored_document_path,
+    get_new_document_path,
+)
 from app.services.vector_store import delete_document_chunks
 from app.database.connection import get_db
 from app.dependencies.auth import get_current_user
@@ -56,11 +61,6 @@ ALLOWED_EXTENSIONS = {
     ".webp"
 }
 
-# Private storage directory
-BASE_DIR = Path(__file__).resolve().parents[2]
-
-STORAGE_DIR = BASE_DIR / "storage" / "documents"
-
 
 # Validate actual file signature
 def detect_file_type(content: bytes):
@@ -81,7 +81,6 @@ def detect_file_type(content: bytes):
         return ".webp", "image/webp"
 
     return None, None
-
 
 
 @router.post(
@@ -171,13 +170,14 @@ async def upload_document(
                 detail="File extension does not match its content.",
             )
 
-        # Store files in a private folder belonging to this user.
-        user_storage = STORAGE_DIR / str(current_user.id)
-        user_storage.mkdir(parents=True, exist_ok=True)
-
+        # Store files in the standard user-specific storage directory.
         unique_filename = f"{uuid4().hex}{detected_extension}"
-        file_path = user_storage / unique_filename
-        relative_path = str(file_path.relative_to(BASE_DIR))
+
+        file_path, relative_path = get_new_document_path(
+            user_id=current_user.id,
+            filename=unique_filename,
+        )
+
         file_path.write_bytes(content)
 
         new_document = Document(
@@ -211,6 +211,7 @@ async def upload_document(
         )
     finally:
         await file.close()
+
 
 @router.get(
     "/",
@@ -265,7 +266,15 @@ def process_document(
             ),
         )
 
-    file_path = BASE_DIR / document.stored_path
+    # Resolve and validate the stored path, including approved legacy paths.
+    try:
+        file_path = resolve_stored_document_path(document.stored_path)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document storage path.",
+        )
+
     if not file_path.is_file():
         raise HTTPException(
             status_code=404,
@@ -314,6 +323,7 @@ def process_document(
             status_code=500,
             detail=f"Document processing failed: {str(exc)}",
         )
+
 
 @router.get(
     "/{document_id}/pages",
@@ -517,8 +527,6 @@ def get_document_sections(
     }
 
 
-
-
 @router.post("/{document_id}/extract-clinical-data")
 def extract_clinical_data(
     document_id: int,
@@ -683,7 +691,6 @@ def extract_clinical_data(
         "review_status": "pending",
     }
 
-
 @router.get("/{document_id}/observations")
 def get_clinical_observations(
 
@@ -793,7 +800,6 @@ def get_pending_observations(
     return observations
 
 
-
 @router.put("/observations/{observation_id}/review")
 def review_observation(
     observation_id: int,
@@ -891,7 +897,6 @@ def review_observation(
         "action": action,
         "review_status": observation.review_status
     }
-
 
 
 @router.get("/{document_id}/pending-mentions")
@@ -1173,10 +1178,14 @@ def view_document_file(
             detail="Document not found"
         )
 
-    # Find the original file
-    base_dir = Path(__file__).resolve().parents[2]
-
-    file_path = base_dir / document.stored_path
+    # Resolve and validate the original file path.
+    try:
+        file_path = resolve_stored_document_path(document.stored_path)
+    except ValueError:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid document storage path."
+        )
 
     if not file_path.is_file():
 
@@ -1253,11 +1262,11 @@ def delete_uploaded_document(
             detail="Document not found"
         )
 
-    # 2. Resolve and validate the stored file path.
-    storage_root = STORAGE_DIR.resolve()
-    file_path = (BASE_DIR / document.stored_path).resolve()
-
-    if not file_path.is_relative_to(storage_root):
+    # 2. Resolve and securely validate the stored file path.
+    # The file itself does not need to exist for database deletion.
+    try:
+        file_path = resolve_stored_document_path(document.stored_path)
+    except ValueError:
         raise HTTPException(
             status_code=400,
             detail="Invalid document storage path"
@@ -1277,9 +1286,9 @@ def delete_uploaded_document(
     ).all()
 
     # 4. Remove ChromaDB chunks first.
-    # If this fails, keep the database records intact.
     try:
         delete_document_chunks(document_id)
+
     except Exception:
         raise HTTPException(
             status_code=503,
@@ -1320,24 +1329,26 @@ def delete_uploaded_document(
             )
         )
 
-        # DocumentPage records are removed by the document's
-        # relationship cascade and database ON DELETE CASCADE.
+        # Delete document and associated page records.
         db.delete(document)
         db.commit()
 
     except Exception:
         db.rollback()
+
         raise HTTPException(
             status_code=500,
             detail="Unable to delete document database records"
         )
 
-    # 6. Remove the physical file after the database commit.
+    # 6. Remove physical file after database commit.
+    # Missing files are skipped; database deletion remains successful.
     file_cleanup_warning = None
 
     try:
         if file_path.is_file():
             file_path.unlink()
+
     except OSError:
         file_cleanup_warning = (
             "Database and search index were deleted, "

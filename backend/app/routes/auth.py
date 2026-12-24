@@ -1,6 +1,3 @@
-
-from pathlib import Path
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select, delete, or_
 from sqlalchemy.exc import IntegrityError
@@ -28,6 +25,8 @@ from app.core.security import (
     create_access_token
 )
 
+from app.core.storage_paths import resolve_stored_document_path
+
 from app.services.vector_store import delete_document_chunks
 
 
@@ -35,9 +34,6 @@ router = APIRouter(
     prefix="/api/auth",
     tags=["Authentication"]
 )
-
-BASE_DIR = Path(__file__).resolve().parents[2]
-STORAGE_DIR = BASE_DIR / "storage" / "documents"
 
 
 # USER REGISTRATION
@@ -159,21 +155,26 @@ def delete_account(
 
     document_ids = [doc.id for doc in documents]
 
-    # 3. Validate uploaded file paths before deleting anything
-    storage_root = STORAGE_DIR.resolve()
+    # 3. Validate document paths using the shared storage resolver
+    #    Missing physical files are allowed.
     file_paths = []
 
     for document in documents:
-        if document.stored_path:
-            file_path = Path(document.stored_path).resolve()
+        if not document.stored_path:
+            continue
 
-            if not file_path.is_relative_to(storage_root):
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Unsafe document storage path detected"
-                )
+        try:
+            file_path = resolve_stored_document_path(
+                document.stored_path
+            )
 
             file_paths.append(file_path)
+
+        except ValueError:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unsafe document storage path detected"
+            )
 
     # 4. Collect clinical observation and mention IDs
     observation_ids = []
@@ -200,7 +201,10 @@ def delete_account(
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Could not clean document vectors. Account deletion was not completed."
+            detail=(
+                "Could not clean document vectors. "
+                "Account deletion was not completed."
+            )
         )
 
     # 6. Delete review history associated with this user
@@ -225,6 +229,7 @@ def delete_account(
             )
         )
 
+    # 7. Delete database records
     try:
         db.execute(
             delete(ReviewHistory).where(
@@ -232,7 +237,6 @@ def delete_account(
             )
         )
 
-        # 7. Delete clinical records
         if document_ids:
             db.execute(
                 delete(ClinicalObservation).where(
@@ -246,11 +250,10 @@ def delete_account(
                 )
             )
 
-        # 8. Delete the user.
         # SQLAlchemy relationships and database foreign-key
-        # cascades handle related documents, patients,
-        # research conversations, chat conversations and messages.
+        # cascades handle related records.
         db.delete(current_user)
+
         db.commit()
 
     except Exception:
@@ -261,17 +264,22 @@ def delete_account(
             detail="Account deletion failed. Please try again."
         )
 
-    # 9. Delete physical document files after database commit
+    # 8. Delete physical document files after database commit
+    #    Missing files do not prevent account deletion.
     file_cleanup_warning = False
 
     for file_path in file_paths:
         try:
-            if file_path.exists():
+            if file_path.is_file():
                 file_path.unlink()
+
         except OSError:
             file_cleanup_warning = True
 
     return {
-        "message": "Your account and associated database records have been deleted.",
+        "message": (
+            "Your account and associated database records "
+            "have been deleted."
+        ),
         "file_cleanup_warning": file_cleanup_warning
     }
